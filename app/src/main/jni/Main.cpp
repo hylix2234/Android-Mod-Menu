@@ -2,6 +2,7 @@
 #include <vector>
 #include <cstring>
 #include <cstdio>
+#include <cctype>
 #include <pthread.h>
 #include <thread>
 #include <string>
@@ -28,6 +29,7 @@
 //  Glory Ages - Samurais (com.lalapp.gloryagessamurais) v1.89.5 (43)
 //  Unity 6000.3.5f1, IL2CPP, arm64-v8a
 //  Semua offset = RVA dari dump.cs (Il2CppDumper GUI 3.1.0+)
+//  Fitur: Iklan, Koin, Skill Point, Game Speed
 // =====================================================================
 
 //Target main lib here
@@ -36,34 +38,25 @@
 // ---------------------------------------------------------------------
 // Status fitur
 // ---------------------------------------------------------------------
-// Musuh (0 = normal)
-std::atomic<int>  enemyHpPct{0};      // 1..100 -> health musuh = asli * pct/100
-std::atomic<int>  enemyAtkPct{0};     // 1..100 -> attack musuh = asli * pct/100
-std::atomic<bool> enemyNoBlock{false};
-std::atomic<bool> enemyNoFeint{false};
-std::atomic<bool> enemyPassive{false};
-
-// Level & hadiah
-std::atomic<int>  coinMul{0};         // 0 = normal, 1..1000 = pengali koin level
-std::atomic<bool> alwaysSkill{false};
-std::atomic<bool> unlockAll{false};   // eksperimen
-std::atomic<bool> oneEnemy{false};    // eksperimen
-
 // Iklan
 std::atomic<bool> noInter{false};
 std::atomic<bool> alwaysReward{false};
 
-// PlayMaker / koin
+// Koin (PlayMaker)
 std::atomic<bool> freezeCoin{false};
-std::atomic<bool> logVars{false};
 std::atomic<bool> pendSetCoin{false}, pendAddCoin{false};
-std::atomic<bool> pendInt{false}, pendFloat{false}, pendBool{false};
-std::atomic<int>  coinSetVal{0}, coinAddVal{0}, varVal{0};
-std::string g_varName;
+std::atomic<int>  coinSetVal{0}, coinAddVal{0};
+
+// Skill point (PlayMaker)
+std::atomic<bool> pendAddSkill{false};
+std::atomic<bool> pendScan{false};
+std::atomic<bool> keepSkill{false};
+std::atomic<int>  skillAddVal{0};
+std::string g_skillKey;               // kata kunci manual (opsional)
 std::mutex  g_mtx;
 
 // Umum
-std::atomic<int>  speedVal{0};        // 0 = normal, 1..50 -> timeScale = v/10
+std::atomic<int>  speedVal{0};        // 0 = normal, 1..100 -> timeScale = v/20 (20 = 1x)
 
 // ---------------------------------------------------------------------
 // Helper il2cpp
@@ -78,7 +71,6 @@ static void *AbsAddr(uintptr_t off) {
 #define ABS(off) AbsAddr(off)
 
 static void *(*il2cpp_string_new)(const char *) = nullptr;
-static bool g_internal = false;   // true = panggilan dari kode kita, jangan di-log
 
 static std::string Il2cppStr(void *s) {
     if (!s) return "";
@@ -101,16 +93,12 @@ static void *NewStr(const std::string &s) {
 static void *(*p_PM_get_Instance)(void *) = nullptr;
 // FsmVariables.get_GlobalVariables (static)
 static void *(*p_get_GlobalVariables)(void *) = nullptr;
-// FsmVariables.FindFsmX(string)
+// FsmVariables.FindFsmInt / FindFsmString (string)
 static void *(*p_FindInt)(void *, void *, void *) = nullptr;
-static void *(*p_FindFloat)(void *, void *, void *) = nullptr;
-static void *(*p_FindBool)(void *, void *, void *) = nullptr;
 static void *(*p_FindString)(void *, void *, void *) = nullptr;
-// FsmInt / FsmFloat / FsmBool / FsmString value
+// FsmInt value get/set, FsmString value set
 static int  (*p_IntGet)(void *, void *) = nullptr;
 static void (*p_IntSet)(void *, int, void *) = nullptr;
-static void (*p_FloatSet)(void *, float, void *) = nullptr;
-static void (*p_BoolSet)(void *, bool, void *) = nullptr;
 static void (*p_StringSet)(void *, void *, void *) = nullptr;
 // UnityEngine.Time.set_timeScale (static)
 static void (*p_SetTimeScale)(float) = nullptr;
@@ -122,13 +110,9 @@ static void ResolveFunctions() {
     p_PM_get_Instance     = (void *(*)(void *)) ABS(0x1B2A04C);
     p_get_GlobalVariables = (void *(*)(void *)) ABS(0x3179D88);
     p_FindInt    = (void *(*)(void *, void *, void *)) ABS(0x317E878);
-    p_FindFloat  = (void *(*)(void *, void *, void *)) ABS(0x317E7EC);
-    p_FindBool   = (void *(*)(void *, void *, void *)) ABS(0x317E904);
     p_FindString = (void *(*)(void *, void *, void *)) ABS(0x317EC4C);
     p_IntGet     = (int (*)(void *, void *)) ABS(0x314641C);
     p_IntSet     = (void (*)(void *, int, void *)) ABS(0x314645C);
-    p_FloatSet   = (void (*)(void *, float, void *)) ABS(0x31459DC);
-    p_BoolSet    = (void (*)(void *, bool, void *)) ABS(0x3145080);
     p_StringSet  = (void (*)(void *, void *, void *)) ABS(0x31476D8);
     p_SetTimeScale = (void (*)(float)) ABS(0x38ABE2C);
 }
@@ -143,9 +127,7 @@ static void *GlobalVars() {
 static bool SetGlobalInt(void *nameStr, int v) {
     void *vars = GlobalVars();
     if (!vars || !nameStr) return false;
-    g_internal = true;
     void *f = p_FindInt(vars, nameStr, nullptr);
-    g_internal = false;
     if (!f) { LOGE("Variabel int tidak ditemukan"); return false; }
     p_IntSet(f, v, nullptr);
     return true;
@@ -154,9 +136,7 @@ static bool SetGlobalInt(void *nameStr, int v) {
 static bool GetGlobalInt(void *nameStr, int &out) {
     void *vars = GlobalVars();
     if (!vars || !nameStr) return false;
-    g_internal = true;
     void *f = p_FindInt(vars, nameStr, nullptr);
-    g_internal = false;
     if (!f) return false;
     out = p_IntGet(f, nullptr);
     return true;
@@ -165,9 +145,7 @@ static bool GetGlobalInt(void *nameStr, int &out) {
 static bool SetGlobalString(void *nameStr, const std::string &v) {
     void *vars = GlobalVars();
     if (!vars || !nameStr) return false;
-    g_internal = true;
     void *f = p_FindString(vars, nameStr, nullptr);
-    g_internal = false;
     void *s = NewStr(v);
     if (!f || !s) return false;
     p_StringSet(f, s, nullptr);
@@ -194,17 +172,130 @@ static void ApplyCoin(int value) {
 }
 
 // ---------------------------------------------------------------------
+// Skill point: cari variabel global PlayMaker otomatis dari namanya
+// FsmVariables: intVariables 0x30 (FsmInt[]), stringVariables 0x40 (FsmString[])
+// NamedVariable.name = 0x18. Array il2cpp: panjang di 0x18, elemen mulai 0x20.
+// ---------------------------------------------------------------------
+#define OFF_INTS 0x30
+#define OFF_STRS 0x40
+
+static std::string Lower(const std::string &s) {
+    std::string r = s;
+    for (auto &c : r) c = (char) tolower((unsigned char) c);
+    return r;
+}
+
+static bool Has(const std::string &s, const char *k) {
+    return s.find(k) != std::string::npos;
+}
+
+static std::vector<void *> VarList(void *vars, uintptr_t fieldOff) {
+    std::vector<void *> out;
+    if (!vars) return out;
+    void *arr = *(void **) ((uintptr_t) vars + fieldOff);
+    if (!arr) return out;
+    long long len = *(long long *) ((uintptr_t) arr + 0x18);
+    if (len <= 0 || len > 20000) return out;
+    void **items = (void **) ((uintptr_t) arr + 0x20);
+    for (long long i = 0; i < len; i++) {
+        if (items[i]) out.push_back(items[i]);
+    }
+    return out;
+}
+
+static std::string VarName(void *v) {
+    return Il2cppStr(*(void **) ((uintptr_t) v + 0x18));
+}
+
+// Nama variabel int yang dianggap skill point
+static bool IsSkillName(const std::string &name) {
+    std::string n = Lower(name);
+    std::string key;
+    { std::lock_guard<std::mutex> l(g_mtx); key = Lower(g_skillKey); }
+    if (!key.empty()) return Has(n, key.c_str());
+    if (!Has(n, "skill") || !Has(n, "point")) return false;
+    static const char *bad[] = {"cost", "price", "need", "requir", "max", "limit", "added", "bool"};
+    for (const char *b : bad) if (Has(n, b)) return false;
+    return true;
+}
+
+// Nama variabel string (teks tampilan) yang berpasangan dengan skill point
+static bool IsSkillStringName(const std::string &name) {
+    if (!IsSkillName(name)) return false;
+    std::string n = Lower(name);
+    return Has(n, "string") || Has(n, "text");
+}
+
+static void AddSkillPoints(int add) {
+    void *vars = GlobalVars();
+    if (!vars) { LOGE("GlobalVariables null"); return; }
+    int changed = 0, lastValue = 0;
+    for (void *f : VarList(vars, OFF_INTS)) {
+        std::string n = VarName(f);
+        if (n.empty() || !IsSkillName(n)) continue;
+        long long nv = (long long) p_IntGet(f, nullptr) + add;
+        if (nv > INT_MAX) nv = INT_MAX;
+        if (nv < 0) nv = 0;
+        p_IntSet(f, (int) nv, nullptr);
+        LOGI("Skill point '%s' -> %d", n.c_str(), (int) nv);
+        changed++;
+        lastValue = (int) nv;
+    }
+    if (!changed) {
+        LOGE("Variabel skill point tidak ditemukan. Isi kata kunci manual atau pakai Scan (filter PMSCAN)");
+        return;
+    }
+    for (void *f : VarList(vars, OFF_STRS)) {
+        std::string n = VarName(f);
+        if (n.empty() || !IsSkillStringName(n)) continue;
+        void *s = NewStr(std::to_string(lastValue));
+        if (s) p_StringSet(f, s, nullptr);
+    }
+}
+
+// Jaga skill point minimal 99 supaya tidak habis
+static void KeepSkillPoints() {
+    void *vars = GlobalVars();
+    if (!vars) return;
+    for (void *f : VarList(vars, OFF_INTS)) {
+        std::string n = VarName(f);
+        if (n.empty() || !IsSkillName(n)) continue;
+        if (p_IntGet(f, nullptr) < 99) p_IntSet(f, 99, nullptr);
+    }
+}
+
+// Catat semua variabel global int ke logcat (filter "PMSCAN")
+static void ScanLog() {
+    void *vars = GlobalVars();
+    if (!vars) { LOGE("GlobalVariables null"); return; }
+    int n = 0;
+    for (void *f : VarList(vars, OFF_INTS)) {
+        std::string name = VarName(f);
+        if (name.empty()) continue;
+        LOGI("PMSCAN int %s = %d", name.c_str(), p_IntGet(f, nullptr));
+        n++;
+    }
+    for (void *f : VarList(vars, OFF_STRS)) {
+        std::string name = VarName(f);
+        std::string l = Lower(name);
+        if (Has(l, "skill") || Has(l, "point")) LOGI("PMSCAN str %s", name.c_str());
+    }
+    LOGI("PMSCAN selesai: %d variabel int", n);
+}
+
+// ---------------------------------------------------------------------
 // Tick: dijalankan di thread utama (dari hook Update milik game)
 // ---------------------------------------------------------------------
 static bool g_speedApplied = false;
 static bool g_freezeInit = false;
 static int  g_freezeValue = 0;
+static int  g_skillTick = 0;
 
 static void Tick() {
     // Game speed
     int sv = speedVal.load();
     if (p_SetTimeScale) {
-        if (sv > 0) { p_SetTimeScale(sv / 10.0f); g_speedApplied = true; }
+        if (sv > 0) { p_SetTimeScale(sv / 20.0f); g_speedApplied = true; }
         else if (g_speedApplied) { p_SetTimeScale(1.0f); g_speedApplied = false; }
     }
 
@@ -229,7 +320,7 @@ static void Tick() {
 
     // Kunci koin
     if (freezeCoin.load()) {
-        void *ni = nullptr, *ns = nullptr;
+        void *ni = nullptr;
         if (p_PM_get_Instance) {
             void *inst = p_PM_get_Instance(nullptr);
             if (inst) {
@@ -245,31 +336,15 @@ static void Tick() {
         g_freezeInit = false;
     }
 
-    // Set variabel global bebas (nama dari InputText)
-    bool pi = pendInt.exchange(false);
-    bool pf = pendFloat.exchange(false);
-    bool pb = pendBool.exchange(false);
-    if (pi || pf || pb) {
-        std::string name;
-        { std::lock_guard<std::mutex> l(g_mtx); name = g_varName; }
-        void *vars = GlobalVars();
-        void *ns = NewStr(name);
-        if (vars && ns && !name.empty()) {
-            g_internal = true;
-            if (pi) {
-                void *f = p_FindInt(vars, ns, nullptr);
-                if (f) p_IntSet(f, varVal.load(), nullptr); else LOGE("Int '%s' tidak ada", name.c_str());
-            }
-            if (pf) {
-                void *f = p_FindFloat(vars, ns, nullptr);
-                if (f) p_FloatSet(f, (float) varVal.load(), nullptr); else LOGE("Float '%s' tidak ada", name.c_str());
-            }
-            if (pb) {
-                void *f = p_FindBool(vars, ns, nullptr);
-                if (f) p_BoolSet(f, varVal.load() != 0, nullptr); else LOGE("Bool '%s' tidak ada", name.c_str());
-            }
-            g_internal = false;
-        }
+    // Tambah skill point
+    if (pendAddSkill.exchange(false)) AddSkillPoints(skillAddVal.load());
+
+    // Scan variabel ke logcat
+    if (pendScan.exchange(false)) ScanLog();
+
+    // Skill point selalu minimal 99 (dicek tiap 30 tick)
+    if (keepSkill.load()) {
+        if (++g_skillTick >= 30) { g_skillTick = 0; KeepSkillPoints(); }
     }
 }
 
@@ -284,81 +359,6 @@ void (*old_CloudSync_Update)(void *, void *);
 void new_CloudSync_Update(void *self, void *m) {
     old_CloudSync_Update(self, m);
     Tick();
-}
-
-// ---------------------------------------------------------------------
-// Musuh: LevelBalanceData.Row(List<EnemyStats>, int) -> EnemyStats
-// field: health 0x10, attack 0x14, stamina 0x18, waitToAttack 0x1C,
-//        feint 0x20, superFeint 0x24, block 0x28
-// Nilai asli disimpan per-objek supaya pengali tidak menumpuk.
-// ---------------------------------------------------------------------
-struct StatsOrig { float health, attack, stamina, wait, feint, superFeint, block; };
-static std::map<void *, StatsOrig> g_stats;
-
-void *(*old_Row)(void *, int, void *);
-void *new_Row(void *table, int ai, void *m) {
-    void *r = old_Row(table, ai, m);
-    if (!r) return r;
-    uintptr_t p = (uintptr_t) r;
-    auto it = g_stats.find(r);
-    if (it == g_stats.end()) {
-        if (g_stats.size() > 4096) return r;
-        StatsOrig o;
-        o.health = *(float *) (p + 0x10);  o.attack = *(float *) (p + 0x14);
-        o.stamina = *(float *) (p + 0x18); o.wait = *(float *) (p + 0x1C);
-        o.feint = *(float *) (p + 0x20);   o.superFeint = *(float *) (p + 0x24);
-        o.block = *(float *) (p + 0x28);
-        it = g_stats.insert({r, o}).first;
-    }
-    const StatsOrig &o = it->second;
-    int hp = enemyHpPct.load(), at = enemyAtkPct.load();
-    *(float *) (p + 0x10) = hp > 0 ? o.health * (hp / 100.0f) : o.health;
-    *(float *) (p + 0x14) = at > 0 ? o.attack * (at / 100.0f) : o.attack;
-    *(float *) (p + 0x18) = o.stamina;
-    *(float *) (p + 0x1C) = enemyPassive.load() ? 9999.0f : o.wait;
-    *(float *) (p + 0x20) = enemyNoFeint.load() ? 0.0f : o.feint;
-    *(float *) (p + 0x24) = enemyNoFeint.load() ? 0.0f : o.superFeint;
-    *(float *) (p + 0x28) = enemyNoBlock.load() ? 0.0f : o.block;
-    return r;
-}
-
-// ---------------------------------------------------------------------
-// Level: LevelBalanceData.GetLevel(int chapter, int level) -> Level
-// field: enemiesTotal 0x18, coins 0x1C, skillPoint 0x20
-// ---------------------------------------------------------------------
-struct LevelOrig { int enemiesTotal; int coins; bool skill; };
-static std::map<void *, LevelOrig> g_levels;
-
-void *(*old_GetLevel)(void *, int, int, void *);
-void *new_GetLevel(void *self, int chapter, int level, void *m) {
-    void *r = old_GetLevel(self, chapter, level, m);
-    if (!r) return r;
-    uintptr_t p = (uintptr_t) r;
-    auto it = g_levels.find(r);
-    if (it == g_levels.end()) {
-        if (g_levels.size() > 4096) return r;
-        LevelOrig o;
-        o.enemiesTotal = *(int *) (p + 0x18);
-        o.coins = *(int *) (p + 0x1C);
-        o.skill = *(bool *) (p + 0x20);
-        it = g_levels.insert({r, o}).first;
-    }
-    const LevelOrig &o = it->second;
-    int cm = coinMul.load();
-    long long c = cm > 0 ? (long long) o.coins * cm : o.coins;
-    if (c > INT_MAX) c = INT_MAX;
-    *(int *) (p + 0x1C) = (int) c;
-    *(bool *) (p + 0x20) = alwaysSkill.load() ? true : o.skill;
-    *(int *) (p + 0x18) = oneEnemy.load() ? 1 : o.enemiesTotal;
-    return r;
-}
-
-// GameProgress.CompletedLevels(int stopAt) -- eksperimen buka semua level
-int (*old_Completed)(int, void *);
-int new_Completed(int stopAt, void *m) {
-    int r = old_Completed(stopAt, m);
-    if (unlockAll.load()) return stopAt < 100 ? stopAt : 100;
-    return r;
 }
 
 // ---------------------------------------------------------------------
@@ -392,43 +392,12 @@ void new_RewardedResult(void *self, bool rewarded, void *m) {
 }
 
 // ---------------------------------------------------------------------
-// Logger nama variabel PlayMaker (lihat di logcat, filter "PMVAR")
-// ---------------------------------------------------------------------
-static std::set<std::string> g_seen;
-static std::mutex g_logMtx;
-
-static void LogVar(const char *kind, void *nameStr) {
-    if (g_internal || !logVars.load()) return;
-    std::string n = Il2cppStr(nameStr);
-    if (n.empty()) return;
-    std::lock_guard<std::mutex> l(g_logMtx);
-    if (g_seen.size() > 3000) return;
-    std::string k = std::string(kind) + ":" + n;
-    if (g_seen.insert(k).second) LOGI("PMVAR %s", k.c_str());
-}
-
-#define LOGHOOK(NAME, KIND) \
-void *(*old_##NAME)(void *, void *, void *); \
-void *new_##NAME(void *vars, void *name, void *m) { \
-    LogVar(KIND, name); \
-    return old_##NAME(vars, name, m); \
-}
-LOGHOOK(GetFsmInt, "int")
-LOGHOOK(GetFsmFloat, "float")
-LOGHOOK(GetFsmBool, "bool")
-LOGHOOK(FindFsmInt, "int")
-LOGHOOK(FindFsmFloat, "float")
-LOGHOOK(FindFsmBool, "bool")
-
-// ---------------------------------------------------------------------
 // Daftar fitur (Category tidak dihitung sebagai featNum)
 // ---------------------------------------------------------------------
 enum Feat {
-    F_ENEMY_HP = 0, F_ENEMY_ATK, F_ENEMY_NOBLOCK, F_ENEMY_NOFEINT, F_ENEMY_PASSIVE,
-    F_COIN_MUL, F_SKILL, F_UNLOCK, F_ONE_ENEMY,
-    F_NO_INTER, F_REWARD,
+    F_NO_INTER = 0, F_REWARD,
     F_SET_COIN, F_ADD_COIN, F_FREEZE_COIN,
-    F_VAR_NAME, F_VAR_VALUE, F_SET_INT, F_SET_FLOAT, F_SET_BOOL, F_LOG_VARS,
+    F_SKILL_ADD, F_SKILL_KEEP, F_SKILL_KEY, F_SKILL_SCAN,
     F_SPEED
 };
 
@@ -436,38 +405,23 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
     jobjectArray ret;
 
     const char *features[] = {
-            OBFUSCATE("Category_Musuh"),
-            OBFUSCATE("SeekBar_Health Musuh % (0=normal)_0_100"),          // 0
-            OBFUSCATE("SeekBar_Attack Musuh % (0=normal)_0_100"),          // 1
-            OBFUSCATE("Toggle_Musuh Tidak Block"),                         // 2
-            OBFUSCATE("Toggle_Musuh Tidak Finta"),                         // 3
-            OBFUSCATE("Toggle_Musuh Pasif (Tunggu Serang Lama)"),          // 4
-
-            OBFUSCATE("Category_Level & Hadiah"),
-            OBFUSCATE("SeekBar_Pengali Koin Level x (0=normal)_0_1000"),   // 5
-            OBFUSCATE("Toggle_Selalu Dapat Skill Point"),                  // 6
-            OBFUSCATE("Toggle_Buka Semua Level (Eksperimen)"),             // 7
-            OBFUSCATE("Toggle_Musuh Cuma 1 (Eksperimen)"),                 // 8
-
             OBFUSCATE("Category_Iklan"),
-            OBFUSCATE("Toggle_Skip Iklan Layar Penuh"),                    // 9
-            OBFUSCATE("Toggle_Reward Iklan Selalu Berhasil"),              // 10
+            OBFUSCATE("Toggle_Skip Iklan Layar Penuh"),                    // 0
+            OBFUSCATE("Toggle_Reward Iklan Selalu Berhasil"),              // 1
 
-            OBFUSCATE("Category_Koin (PlayMaker)"),
-            OBFUSCATE("InputValue_Set Koin"),                              // 11
-            OBFUSCATE("InputValue_Tambah Koin"),                           // 12
-            OBFUSCATE("Toggle_Kunci Koin"),                                // 13
+            OBFUSCATE("Category_Koin"),
+            OBFUSCATE("InputValue_Set Koin"),                              // 2
+            OBFUSCATE("InputValue_Tambah Koin"),                           // 3
+            OBFUSCATE("Toggle_Kunci Koin"),                                // 4
 
-            OBFUSCATE("Category_Variabel Global Bebas"),
-            OBFUSCATE("InputText_Nama Variabel"),                          // 14
-            OBFUSCATE("InputValue_Nilai Variabel"),                        // 15
-            OBFUSCATE("Button_Set Variabel Int"),                          // 16
-            OBFUSCATE("Button_Set Variabel Float"),                        // 17
-            OBFUSCATE("Button_Set Variabel Bool (0/1)"),                   // 18
-            OBFUSCATE("Toggle_Log Nama Variabel ke Logcat (PMVAR)"),       // 19
+            OBFUSCATE("Category_Skill Point"),
+            OBFUSCATE("InputValue_Tambah Skill Point"),                    // 5
+            OBFUSCATE("Toggle_Skill Point Selalu 99 (Tidak Habis)"),       // 6
+            OBFUSCATE("InputText_Kata Kunci Variabel (Kosongkan = Auto)"), // 7
+            OBFUSCATE("Button_Scan Variabel ke Logcat (PMSCAN)"),          // 8
 
             OBFUSCATE("Category_Umum"),
-            OBFUSCATE("SeekBar_Game Speed (10=1x, 0=normal)_0_50"),        // 20
+            OBFUSCATE("SeekBar_Game Speed (20=1x, 0=normal)_0_100"),       // 9
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -484,17 +438,6 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
 void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featName, jint value, jlong Lvalue, jboolean boolean, jstring text) {
 
     switch (featNum) {
-        case F_ENEMY_HP:      enemyHpPct = value; break;
-        case F_ENEMY_ATK:     enemyAtkPct = value; break;
-        case F_ENEMY_NOBLOCK: enemyNoBlock = boolean; break;
-        case F_ENEMY_NOFEINT: enemyNoFeint = boolean; break;
-        case F_ENEMY_PASSIVE: enemyPassive = boolean; break;
-
-        case F_COIN_MUL:      coinMul = value; break;
-        case F_SKILL:         alwaysSkill = boolean; break;
-        case F_UNLOCK:        unlockAll = boolean; break;
-        case F_ONE_ENEMY:     oneEnemy = boolean; break;
-
         case F_NO_INTER:      noInter = boolean; break;
         case F_REWARD:        alwaysReward = boolean; break;
 
@@ -502,22 +445,20 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
         case F_ADD_COIN:      coinAddVal = value; pendAddCoin = true; break;
         case F_FREEZE_COIN:   freezeCoin = boolean; break;
 
-        case F_VAR_NAME: {
+        case F_SKILL_ADD:     skillAddVal = value; pendAddSkill = true; break;
+        case F_SKILL_KEEP:    keepSkill = boolean; break;
+        case F_SKILL_KEY: {
             if (text) {
                 const char *s = env->GetStringUTFChars(text, nullptr);
                 if (s) {
                     std::lock_guard<std::mutex> l(g_mtx);
-                    g_varName = s;
+                    g_skillKey = s;
                     env->ReleaseStringUTFChars(text, s);
                 }
             }
             break;
         }
-        case F_VAR_VALUE:     varVal = value; break;
-        case F_SET_INT:       pendInt = true; break;
-        case F_SET_FLOAT:     pendFloat = true; break;
-        case F_SET_BOOL:      pendBool = true; break;
-        case F_LOG_VARS:      logVars = boolean; break;
+        case F_SKILL_SCAN:    pendScan = true; break;
 
         case F_SPEED:         speedVal = value; break;
         default:
@@ -532,11 +473,6 @@ void hack_thread() {
 
     ResolveFunctions();
 
-    // Musuh & level
-    HOOK(targetLibName, "0x1BEBB3C", new_Row, old_Row);
-    HOOK(targetLibName, "0x1BEBA60", new_GetLevel, old_GetLevel);
-    HOOK(targetLibName, "0x1BDC19C", new_Completed, old_Completed);
-
     // Iklan
     HOOK(targetLibName, "0x1BDBAE8", new_CanShowInter, old_CanShowInter);
     HOOK(targetLibName, "0x1B1F1FC", new_ShowInter, old_ShowInter);
@@ -546,14 +482,6 @@ void hack_thread() {
     // Detak thread utama (FPS.Update dan CloudSaveSync.Update)
     HOOK(targetLibName, "0x1B21DE0", new_FPS_Update, old_FPS_Update);
     HOOK(targetLibName, "0x1BE10DC", new_CloudSync_Update, old_CloudSync_Update);
-
-    // Logger variabel PlayMaker
-    HOOK(targetLibName, "0x317F714", new_GetFsmInt, old_GetFsmInt);
-    HOOK(targetLibName, "0x317F3F4", new_GetFsmFloat, old_GetFsmFloat);
-    HOOK(targetLibName, "0x317F7DC", new_GetFsmBool, old_GetFsmBool);
-    HOOK(targetLibName, "0x317E878", new_FindFsmInt, old_FindFsmInt);
-    HOOK(targetLibName, "0x317E7EC", new_FindFsmFloat, old_FindFsmFloat);
-    HOOK(targetLibName, "0x317E904", new_FindFsmBool, old_FindFsmBool);
 
     LOGI(OBFUSCATE("Done"));
 }
