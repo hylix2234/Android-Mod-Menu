@@ -3,6 +3,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cctype>
+#include <ctime>
 #include <pthread.h>
 #include <thread>
 #include <string>
@@ -72,8 +73,15 @@ static void *AbsAddr(uintptr_t off) {
 
 static void *(*il2cpp_string_new)(const char *) = nullptr;
 
+// Waktu mod mulai dimuat. Fitur skill point dan game speed baru aktif
+// 20 detik setelahnya, supaya tidak mengganggu proses loading game.
+static time_t g_startTime = 0;
+static bool Ready() {
+    return g_startTime != 0 && (time(nullptr) - g_startTime) >= 20;
+}
+
 static std::string Il2cppStr(void *s) {
-    if (!s) return "";
+    if (!s || (uintptr_t) s < 0x10000) return "";
     int len = *(int *) ((uintptr_t) s + 0x10);
     if (len <= 0 || len > 256) return "";
     char16_t *c = (char16_t *) ((uintptr_t) s + 0x14);
@@ -198,7 +206,7 @@ static std::vector<void *> VarList(void *vars, uintptr_t fieldOff) {
     if (len <= 0 || len > 20000) return out;
     void **items = (void **) ((uintptr_t) arr + 0x20);
     for (long long i = 0; i < len; i++) {
-        if (items[i]) out.push_back(items[i]);
+        if ((uintptr_t) items[i] > 0x10000) out.push_back(items[i]);
     }
     return out;
 }
@@ -294,7 +302,7 @@ static int  g_skillTick = 0;
 static void Tick() {
     // Game speed
     int sv = speedVal.load();
-    if (p_SetTimeScale) {
+    if (p_SetTimeScale && Ready()) {
         if (sv > 0) { p_SetTimeScale(sv / 20.0f); g_speedApplied = true; }
         else if (g_speedApplied) { p_SetTimeScale(1.0f); g_speedApplied = false; }
     }
@@ -336,15 +344,21 @@ static void Tick() {
         g_freezeInit = false;
     }
 
-    // Tambah skill point
-    if (pendAddSkill.exchange(false)) AddSkillPoints(skillAddVal.load());
+    // Fitur skill point: belum aktif sebelum Ready() (permintaan lama dibuang)
+    if (!Ready()) {
+        pendAddSkill = false;
+        pendScan = false;
+    } else {
+        // Tambah skill point
+        if (pendAddSkill.exchange(false)) AddSkillPoints(skillAddVal.load());
 
-    // Scan variabel ke logcat
-    if (pendScan.exchange(false)) ScanLog();
+        // Scan variabel ke logcat
+        if (pendScan.exchange(false)) ScanLog();
 
-    // Skill point selalu minimal 99 (dicek tiap 30 tick)
-    if (keepSkill.load()) {
-        if (++g_skillTick >= 30) { g_skillTick = 0; KeepSkillPoints(); }
+        // Skill point selalu minimal 99 (dicek tiap 30 tick)
+        if (keepSkill.load()) {
+            if (++g_skillTick >= 30) { g_skillTick = 0; KeepSkillPoints(); }
+        }
     }
 }
 
@@ -472,6 +486,7 @@ void hack_thread() {
     }
 
     ResolveFunctions();
+    g_startTime = time(nullptr);
 
     // Iklan
     HOOK(targetLibName, "0x1BDBAE8", new_CanShowInter, old_CanShowInter);
