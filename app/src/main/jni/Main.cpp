@@ -1,6 +1,7 @@
 #include <list>
 #include <vector>
 #include <cstring>
+#include <cstdio>
 #include <pthread.h>
 #include <thread>
 #include <string>
@@ -67,7 +68,14 @@ std::atomic<int>  speedVal{0};        // 0 = normal, 1..50 -> timeScale = v/10
 // ---------------------------------------------------------------------
 // Helper il2cpp
 // ---------------------------------------------------------------------
-#define ABS(off) getAbsoluteAddress(targetLibName, off)
+// getAbsoluteAddress di Utils.hpp meminta offset berupa string,
+// jadi angka dikonversi dulu ke string hex.
+static void *AbsAddr(uintptr_t off) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "0x%lX", (unsigned long) off);
+    return getAbsoluteAddress(targetLibName, buf);
+}
+#define ABS(off) AbsAddr(off)
 
 static void *(*il2cpp_string_new)(const char *) = nullptr;
 static bool g_internal = false;   // true = panggilan dari kode kita, jangan di-log
